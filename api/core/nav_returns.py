@@ -45,4 +45,4 @@ def _year_table(returns: pd.Series, start_month: int) -> dict:
                 "monthly_returns": [clean_float(value * 100) for value in values],
                 "year_return": total,
             })
-    return {"months": months, "rows": rows[::-1]}
+    return {"months": months, "rows": rows}

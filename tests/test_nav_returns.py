@@ -16,17 +16,18 @@ def test_tables_use_published_month_ends_and_compound_through_last_complete_mont
     tables = nav_return_tables(history, as_of=date(2026, 5, 4))
     calendar = tables["calendar_year"]
     assert (calendar["months"][0], calendar["months"][-1]) == ("January", "December")
-    current, previous = calendar["rows"]
+    previous, current = calendar["rows"]
     assert current["year"] == "2026"
     assert current["monthly_returns"][4:] == [None] * 8
     assert current["year_return"] == pytest.approx((119.79 / 99 - 1) * 100)
+    assert previous["year"] == "2025"
     assert previous["monthly_returns"][:10] == [None] * 10
     assert previous["monthly_returns"][10:] == pytest.approx([10, -10])
     assert previous["year_return"] == pytest.approx(-1)
 
     financial = tables["financial_year"]
     assert (financial["months"][0], financial["months"][-1]) == ("April", "March")
-    current, previous = financial["rows"]
+    previous, current = financial["rows"]
     assert current["year"] == "2026–27"
     assert current["monthly_returns"][0] == pytest.approx(-10)
     assert current["year_return"] == pytest.approx(-10)
