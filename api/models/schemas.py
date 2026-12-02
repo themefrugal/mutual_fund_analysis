@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Optional
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 
 # ---------------------------------------------------------------------------
@@ -37,8 +37,11 @@ class STPRequest(BaseModel):
 
 class CompareRequest(BaseModel):
     scheme_codes: list[str]
-    from_date: date
+    from_date: Optional[date] = None
     combo_weights: Optional[list[float]] = None  # weights for scheme_codes[1:] only
+    cagr_n: int = Field(default=3, ge=1, le=30, strict=True)
+    xirr_n: int = Field(default=3, ge=1, le=30, strict=True)
+    n_point_as_of: Optional[date] = None
 
     @field_validator("scheme_codes")
     @classmethod
@@ -62,8 +65,8 @@ class PastForwardRequest(BaseModel):
     @field_validator("backward_years")
     @classmethod
     def validate_backward_years(cls, value: int) -> int:
-        if not 1 <= value <= 5:
-            raise ValueError("backward_years must be between 1 and 5")
+        if not 1 <= value <= 10:
+            raise ValueError("backward_years must be between 1 and 10")
         return value
 
     @field_validator("forward_years")
@@ -98,6 +101,11 @@ class FundItem(BaseModel):
 class NAVPoint(BaseModel):
     date: str          # "YYYY-MM-DD"
     nav: Optional[float]
+
+
+class NAVRange(BaseModel):
+    first_date: str
+    last_date: str
 
 
 # ---------------------------------------------------------------------------
@@ -219,9 +227,39 @@ class RollingXIRRPoint(BaseModel):
     xirr: Optional[float]
 
 
+class NPointHorizon(BaseModel):
+    years: int
+    target_date: str
+    investment_date: str
+    cagr: Optional[float]
+
+
+class NPointSummary(BaseModel):
+    mf: str
+    cagr: Optional[float]
+    xirr: Optional[float]
+    horizons: list[NPointHorizon]
+
+
+class NPointSeries(BaseModel):
+    date: str
+    mf: str
+    cagr: Optional[float]
+    xirr: Optional[float]
+
+
+class NPointResult(BaseModel):
+    cagr_n: int
+    xirr_n: int
+    as_of_date: Optional[str]
+    summary: list[NPointSummary]
+    series: list[NPointSeries]
+
+
 class CompareResult(BaseModel):
     funds: list[FundSeries]
     drawdown: list[DrawdownPoint]
     rolling_cagr: list[RollingCAGRPoint]
     drawdown_recovery: list[DrawdownRecoveryPoint]
     growth_series: list[GrowthPoint]
+    n_point: NPointResult

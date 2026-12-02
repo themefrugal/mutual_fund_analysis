@@ -50,6 +50,7 @@ def get_nav(scheme_code: str) -> pd.DataFrame:
     df_navs["date"] = pd.to_datetime(df_navs["date"], format="%d-%m-%Y")
     df_navs["nav"] = df_navs["nav"].astype(float)
     df_navs = df_navs.sort_values("date").set_index("date")
+    reported_dates = tuple(df_navs.index.strftime("%Y-%m-%d"))
 
     # Expand to every calendar day and forward-fill gaps (weekends/holidays)
     all_dates = pd.DataFrame(
@@ -59,5 +60,6 @@ def get_nav(scheme_code: str) -> pd.DataFrame:
 
     df_navs = df_navs.join(all_dates, how="outer").ffill().reset_index()
     df_navs = df_navs[["date", "nav"]]
+    df_navs.attrs["reported_dates"] = reported_dates
     _nav_cache[scheme_code] = (now, df_navs.copy())
     return df_navs

@@ -20,21 +20,26 @@ function sample<T>(arr: T[], max: number): T[] {
 }
 
 export default function NAVPage() {
+  const { selectedCode } = useFund()
+  return <NAVHistory key={selectedCode} />
+}
+
+function NAVHistory() {
   const { selectedCode, selectedName } = useFund()
   const [nav, setNav] = useState<NAVPoint[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(Boolean(selectedCode))
   const [error, setError] = useState<string | null>(null)
   const [showTable, setShowTable] = useState(false)
-  const [logY, setLogY] = useState(false)
+  const [logY, setLogY] = useState(true)
 
   useEffect(() => {
     if (!selectedCode) return
-    setLoading(true)
-    setError(null)
+    let active = true
     apiNAV(selectedCode)
-      .then(setNav)
-      .catch((e: Error) => setError(e.message))
-      .finally(() => setLoading(false))
+      .then((points) => { if (active) setNav(points) })
+      .catch((e: Error) => { if (active) setError(e.message) })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
   }, [selectedCode])
 
   const chartData = useMemo(() => sample(nav, 1500), [nav])
@@ -75,7 +80,7 @@ export default function NAVPage() {
           </div>
           <div className="rounded-xl border border-border bg-card p-4">
             <p className="text-xs font-semibold uppercase tracking-wider text-muted">
-              Since Inception
+              Since first available NAV
             </p>
             <p
               className={`mt-1 text-2xl font-bold ${
@@ -89,7 +94,7 @@ export default function NAVPage() {
           <div className="rounded-xl border border-border bg-card p-4">
             <p className="text-xs font-semibold uppercase tracking-wider text-muted">Data Points</p>
             <p className="mt-1 text-2xl font-bold text-text">{nav.length.toLocaleString()}</p>
-            <p className="text-xs text-muted">trading days</p>
+            <p className="text-xs text-muted">calendar days</p>
           </div>
         </div>
       )}
@@ -147,7 +152,7 @@ export default function NAVPage() {
                   fontSize: 12,
                 }}
                 labelFormatter={(l) => `Date: ${l}`}
-                formatter={(v: number | undefined, _n?: unknown) => [`₹${v?.toFixed(4)}`, 'NAV']}
+                formatter={(v: number | undefined) => [`₹${v?.toFixed(4)}`, 'NAV']}
               />
               <Line
                 type="monotone"

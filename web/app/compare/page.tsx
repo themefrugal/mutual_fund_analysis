@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   ResponsiveContainer,
   LineChart,
@@ -28,26 +28,28 @@ function sample<T>(arr: T[], max: number): T[] {
 }
 
 export default function ComparePage() {
+  const { selectedCode } = useFund()
+  return <FundComparison key={selectedCode} />
+}
+
+function FundComparison() {
   const { selectedCode, funds: ctxFunds } = useFund()
 
-  const [selectedCodes, setSelectedCodes] = useState<string[]>([])
+  const [selectedCodes, setSelectedCodes] = useState<string[]>(selectedCode ? [selectedCode] : [])
   const [weights, setWeights] = useState<Record<string, string>>({})
   const [showCombo, setShowCombo] = useState(false)
-  const [fromDate, setFromDate] = useState('2015-01-01')
+  const [fromDate, setFromDate] = useState('')
+  const [logY, setLogY] = useState(true)
   const [growthYear, setGrowthYear] = useState(5)
-  const [cagrYear, setCagrYear] = useState(5)
+  const [cagrYear, setCagrYear] = useState(1)
+  const [cagrN, setCagrN] = useState(3)
+  const [xirrN, setXirrN] = useState(3)
+  const [nPointAsOf, setNPointAsOf] = useState('')
   const [result, setResult] = useState<CompareResult | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [addSearch, setAddSearch] = useState('')
   const [showSearch, setShowSearch] = useState(false)
-
-  useEffect(() => {
-    if (selectedCode && !selectedCodes.includes(selectedCode)) {
-      setSelectedCodes([selectedCode])
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedCode])
 
   const nameMap = useMemo(() => {
     const m: Record<string, string> = {}
@@ -72,9 +74,8 @@ export default function ComparePage() {
   )
 
   const addFund = (code: string) => {
-    if (selectedCodes.length >= 6) return
+    if (!selectedCode || selectedCodes.length >= 6 || selectedCodes.includes(code)) return
     setSelectedCodes((p) => [...p, code])
-    setWeights((w) => ({ ...w, [code]: '' }))
     setAddSearch('')
     setShowSearch(false)
   }
@@ -86,14 +87,14 @@ export default function ComparePage() {
 
   const comboWeights = useMemo(() => {
     if (!showCombo) return undefined
-    const parsed = comparisonCodes.map((c) => parseFloat(weights[c] ?? '0') || 0)
-    const total = parsed.reduce((s, v) => s + v, 0)
-    return Math.abs(total - 100) < 0.01 ? parsed : undefined
+    const parsed = comparisonCodes.map((code) => Number(weights[code] ?? (100 / comparisonCodes.length).toFixed(2)))
+    const total = parsed.reduce((sum, value) => sum + value, 0)
+    return parsed.every((value) => Number.isFinite(value) && value >= 0) && Math.abs(total - 100) <= 0.010000001 ? parsed : undefined
   }, [showCombo, comparisonCodes, weights])
 
   const weightTotal = useMemo(() => {
     if (!showCombo) return 0
-    return comparisonCodes.reduce((s, c) => s + (parseFloat(weights[c] ?? '0') || 0), 0)
+    return comparisonCodes.reduce((s, c) => s + (Number(weights[c] || (100 / comparisonCodes.length).toFixed(6))), 0)
   }, [showCombo, comparisonCodes, weights])
 
   const comboIsValid = !showCombo || (comparisonCodes.length > 0 && comboWeights !== undefined)
@@ -113,8 +114,11 @@ export default function ComparePage() {
     try {
       const request = {
         scheme_codes: selectedCodes,
-        from_date: fromDate,
+        from_date: fromDate || undefined,
         combo_weights: comboWeights,
+        cagr_n: cagrN,
+        xirr_n: xirrN,
+        n_point_as_of: nPointAsOf || undefined,
       }
       const cacheKey = JSON.stringify(request)
       const cached = compareResultCache.get(cacheKey)
@@ -130,7 +134,7 @@ export default function ComparePage() {
     } finally {
       setLoading(false)
     }
-  }, [selectedCodes, fromDate, showCombo, comparisonCodes.length, comboWeights])
+  }, [selectedCodes, fromDate, showCombo, comparisonCodes.length, comboWeights, cagrN, xirrN, nPointAsOf])
 
   const fundNames = result?.funds.map((f) => f.name) ?? []
 
@@ -141,7 +145,7 @@ export default function ComparePage() {
     for (const fund of result.funds) {
       for (const pt of fund.series) {
         if (!dateMap.has(pt.date)) dateMap.set(pt.date, { date: pt.date })
-        dateMap.get(pt.date)![fund.name] = pt.rebased_nav != null ? (pt.rebased_nav - 1) * 100 : null
+        dateMap.get(pt.date)![fund.name] = pt.rebased_nav
       }
     }
     return sample(
@@ -196,6 +200,18 @@ export default function ComparePage() {
     )
   }, [result, growthYear])
 
+  const nPointCharts = useMemo(() => {
+    const build = (metric: 'cagr' | 'xirr') => {
+      const dates = new Map<string, Record<string, number | string | null>>()
+      for (const point of result?.n_point.series ?? []) {
+        if (!dates.has(point.date)) dates.set(point.date, { date: point.date })
+        dates.get(point.date)![point.mf] = point[metric]
+      }
+      return sample(Array.from(dates.values()), 1000)
+    }
+    return { cagr: build('cagr'), xirr: build('xirr') }
+  }, [result])
+
   const tooltipStyle = {
     background: '#0f1117',
     border: '1px solid #1e2232',
@@ -226,12 +242,12 @@ export default function ComparePage() {
               <div key={code} className="flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium"
                 style={{ borderColor: PALETTE[i % PALETTE.length] + '80', color: PALETTE[i % PALETTE.length] }}>
                 <span className="max-w-[200px] truncate">{nameMap[code] ?? code}</span>
-                <button onClick={() => removeFund(code)} className="opacity-70 hover:opacity-100 ml-0.5">
+                {code !== selectedCode && <button onClick={() => removeFund(code)} aria-label={`Remove ${nameMap[code] ?? code}`} className="opacity-70 hover:opacity-100 ml-0.5">
                   <X className="h-3 w-3" />
-                </button>
+                </button>}
               </div>
             ))}
-            {selectedCodes.length < 6 && (
+            {selectedCode && selectedCodes.length < 6 && (
               <button onClick={() => setShowSearch((v) => !v)}
                 className="flex items-center gap-1.5 rounded-full border border-dashed border-border px-3 py-1 text-xs text-muted hover:border-accent hover:text-accent transition-colors">
                 <Plus className="h-3 w-3" /> Add fund
@@ -268,7 +284,7 @@ export default function ComparePage() {
           </label>
           {showCombo && (
             <div className="mt-3 space-y-2">
-              <p className="text-xs text-muted">Weights apply only to added comparison funds. The first selected fund is the benchmark.</p>
+              <p className="text-xs text-muted">Weights apply only to added comparison funds. The active fund is excluded from the combination.</p>
               {comparisonCodes.length === 0 ? (
                 <p className="text-xs text-loss">Add at least one comparison fund.</p>
               ) : (
@@ -276,14 +292,14 @@ export default function ComparePage() {
                   {comparisonCodes.map((code) => (
                     <div key={code} className="flex items-center gap-3">
                       <span className="text-xs text-muted w-48 truncate">{nameMap[code] ?? code}</span>
-                      <input type="number" value={weights[code] ?? ''} placeholder="0"
+                      <input type="number" min={0} max={100} value={weights[code] ?? (100 / comparisonCodes.length).toFixed(2)}
                         onChange={(e) => setWeights((w) => ({ ...w, [code]: e.target.value }))}
                         className="w-20 rounded-lg border border-border bg-bg px-2 py-1 text-sm text-text outline-none focus:border-accent" />
                       <span className="text-xs text-muted">%</span>
                     </div>
                   ))}
-                  <p className={`text-xs mt-1 ${Math.abs(weightTotal - 100) < 0.01 ? 'text-gain' : 'text-loss'}`}>
-                    Total: {weightTotal.toFixed(1)}% {Math.abs(weightTotal - 100) < 0.01 ? 'OK' : '(must sum to 100)'}
+                  <p className={`text-xs mt-1 ${comboIsValid ? 'text-gain' : 'text-loss'}`}>
+                    Total: {weightTotal.toFixed(1)}% {comboIsValid ? 'OK' : '(must sum to 100)'}
                   </p>
                 </>
               )}
@@ -292,10 +308,23 @@ export default function ComparePage() {
         </div>
         <div className="flex items-center gap-4 flex-wrap">
           <div className="flex items-center gap-2">
-            <label className="text-xs text-muted font-medium">From date:</label>
+            <label className="text-xs text-muted font-medium">From date (blank = earliest shared):</label>
             <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)}
               className="rounded-lg border border-border bg-bg px-2 py-1.5 text-sm text-text outline-none focus:border-accent" />
           </div>
+          <label className="text-xs text-muted">N-point CAGR · n
+            <select value={cagrN} onChange={(e) => setCagrN(+e.target.value)} className="ml-2 rounded-lg border border-border bg-bg px-2 py-1.5 text-sm text-text">
+              {Array.from({ length: 30 }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </label>
+          <label className="text-xs text-muted">N-point XIRR · n
+            <select value={xirrN} onChange={(e) => setXirrN(+e.target.value)} className="ml-2 rounded-lg border border-border bg-bg px-2 py-1.5 text-sm text-text">
+              {Array.from({ length: 30 }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </label>
+          <label className="text-xs text-muted">N-point comparison date (blank = latest)
+            <input type="date" value={nPointAsOf} onChange={(e) => setNPointAsOf(e.target.value)} className="ml-2 rounded-lg border border-border bg-bg px-2 py-1.5 text-sm text-text" />
+          </label>
           <button onClick={runCompare} disabled={selectedCodes.length === 0 || loading || !comboIsValid}
             className="rounded-lg bg-accent px-4 py-1.5 text-sm font-semibold text-bg hover:bg-accent-hover disabled:opacity-50 transition-colors">
             {loading ? 'Computing…' : 'Compare'}
@@ -307,15 +336,46 @@ export default function ComparePage() {
 
       {result && (
         <>
-          {/* Cumulative returns */}
-          <div className="rounded-xl border border-border bg-card p-5">
-            <h2 className="text-sm font-semibold text-text mb-4">Cumulative Returns (%)</h2>
-            <ResponsiveContainer width="100%" height={300}>
-              <LineChart data={cumulChartData}>
+          <div className="rounded-xl border border-border bg-card p-5 space-y-4">
+            <h2 className="text-sm font-semibold text-text">N-point returns</h2>
+            <p className="text-xs text-muted">CAGR averages annualized returns from 1 through n years ago. XIRR uses equal annual purchases and one final redemption. Purchases use the first published NAV on or after each anniversary; annualization uses actual days / 365.</p>
+            <p className="text-xs text-muted">Valuation date: {result.n_point.as_of_date ?? 'No shared published NAV date'} · last shared published NAV date on or before your selection. N/A means the full n-year history is unavailable.</p>
+            <div className="overflow-x-auto"><table className="w-full text-xs text-left">
+              <thead className="text-muted"><tr><th className="p-2">Fund</th><th className="p-2">{result.n_point.cagr_n}-point CAGR</th><th className="p-2">{result.n_point.xirr_n}-point XIRR</th><th className="p-2">CAGR rank</th><th className="p-2">XIRR rank</th></tr></thead>
+              <tbody>{[...result.n_point.summary].sort((a, b) => (b.cagr ?? -Infinity) - (a.cagr ?? -Infinity)).map((row) => <tr key={row.mf} className="border-t border-border"><td className="p-2">{row.mf}</td><td className="p-2 font-mono">{row.cagr == null ? 'N/A' : `${row.cagr.toFixed(2)}%`}</td><td className="p-2 font-mono">{row.xirr == null ? 'N/A' : `${row.xirr.toFixed(2)}%`}</td>
+                {(['cagr', 'xirr'] as const).map((metric) => {
+                  const value = row[metric]
+                  const rank = value == null ? 'N/A' : 1 + result.n_point.summary.filter((peer) => (peer[metric] ?? -Infinity) > value).length
+                  return <td key={metric} className="p-2 font-mono">{rank}</td>
+                })}</tr>)}</tbody>
+            </table></div>
+            {result.n_point.summary.length > 0 && result.n_point.summary.every((row) => row.cagr == null && row.xirr == null) && <p className="text-xs text-muted">Not enough history for these n values. Choose a smaller n or a later comparison date.</p>}
+            <details className="text-xs"><summary className="cursor-pointer text-muted">Annual entry dates and individual CAGR returns</summary><div className="overflow-x-auto mt-3"><table className="w-full text-left"><thead className="text-muted"><tr><th className="p-2">Fund</th><th className="p-2">Years ago</th><th className="p-2">Anniversary</th><th className="p-2">Published NAV date</th><th className="p-2">CAGR</th></tr></thead><tbody>{result.n_point.summary.flatMap((row) => row.horizons.map((h) => <tr key={`${row.mf}-${h.years}`} className="border-t border-border"><td className="p-2">{row.mf}</td><td className="p-2">{h.years}</td><td className="p-2">{h.target_date}</td><td className="p-2">{h.investment_date}</td><td className="p-2">{h.cagr == null ? 'N/A' : `${h.cagr.toFixed(2)}%`}</td></tr>))}</tbody></table></div></details>
+            <p className="text-xs text-muted">Historical charts begin at From Date.</p>
+            {(['cagr', 'xirr'] as const).map((metric) => <div key={metric}>
+              <h3 className="text-sm font-semibold text-text mb-3">{metric === 'cagr' ? result.n_point.cagr_n : result.n_point.xirr_n}-point {metric.toUpperCase()} over time</h3>
+              {result.n_point.series.some((point) => point[metric] != null) ? <ResponsiveContainer width="100%" height={280}><LineChart data={nPointCharts[metric]}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#1e2232" />
                 <XAxis dataKey="date" {...axisProps} tickFormatter={(v: string) => v.slice(0, 7)} interval="preserveStartEnd" />
                 <YAxis {...axisProps} tickFormatter={(v: number) => `${v.toFixed(0)}%`} width={55} />
                 <Tooltip contentStyle={tooltipStyle} formatter={(v, name) => [`${(v as number)?.toFixed(2)}%`, name as string]} />
+                <Legend wrapperStyle={{ fontSize: 10, color: '#6b7280' }} />
+                {fundNames.map((name, i) => <Line key={name} type="monotone" dataKey={name} stroke={PALETTE[i % PALETTE.length]} strokeWidth={1.5} dot={false} connectNulls={false} />)}
+              </LineChart></ResponsiveContainer> : <p className="text-xs text-muted">No complete history for this period.</p>}
+            </div>)}
+          </div>
+          {/* Cumulative returns */}
+          <div className="rounded-xl border border-border bg-card p-5">
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <h2 className="text-sm font-semibold text-text">Cumulative Returns (%)</h2>
+              <label className="text-xs text-muted"><input type="checkbox" checked={logY} onChange={(event) => setLogY(event.target.checked)} /> Log scale</label>
+            </div>
+            <ResponsiveContainer width="100%" height={300}>
+              <LineChart data={cumulChartData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#1e2232" />
+                <XAxis dataKey="date" {...axisProps} tickFormatter={(v: string) => v.slice(0, 7)} interval="preserveStartEnd" />
+                <YAxis {...axisProps} scale={logY ? 'log' : 'linear'} domain={['dataMin', 'dataMax']} tickFormatter={(value: number) => `${((value - 1) * 100).toFixed(0)}%`} width={55} />
+                <Tooltip contentStyle={tooltipStyle} formatter={(value, name) => [`${((Number(value) - 1) * 100).toFixed(2)}%`, name]} />
                 <Legend wrapperStyle={{ fontSize: 10, color: '#6b7280' }} />
                 {fundNames.map((name, i) => (
                   <Line key={name} type="monotone" dataKey={name} stroke={PALETTE[i % PALETTE.length]}
@@ -333,8 +393,8 @@ export default function ComparePage() {
               <LineChart data={drawdownData}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#1e2232" />
                 <XAxis dataKey="date" {...axisProps} tickFormatter={(v: string) => v.slice(0, 7)} interval="preserveStartEnd" />
-                <YAxis {...axisProps} tickFormatter={(v: number) => `${v.toFixed(0)}%`} width={55} />
-                <Tooltip contentStyle={tooltipStyle} formatter={(v, name) => [`${(v as number)?.toFixed(2)}%`, name as string]} />
+                <YAxis {...axisProps} domain={['dataMin', 0]} tickFormatter={(value: number) => `${value.toFixed(0)}%`} width={55} />
+                <Tooltip contentStyle={tooltipStyle} formatter={(value, name) => [`${Number(value).toFixed(2)}%`, name]} />
                 <Legend wrapperStyle={{ fontSize: 10, color: '#6b7280' }} />
                 {fundNames.map((name, i) => (
                   <Line key={name} type="monotone" dataKey={name} stroke={PALETTE[i % PALETTE.length]}

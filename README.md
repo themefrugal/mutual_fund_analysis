@@ -11,6 +11,7 @@ Analysis of Indian equity mutual funds — IRR calculation for SIP, SWP, STP, an
 - **SWP** — Systematic Withdrawal Plan simulation
 - **STP** — Systematic Transfer Plan between two funds
 - **Fund comparison** — overlay NAV and CAGR for multiple funds
+- **N-point returns** — independently configurable n (1–30) for mean 1-to-n-year CAGR and XIRR of equal annual purchases, with a comparison table and historical charts in both frontends. Purchases use the first published NAV on or after each calendar anniversary. Returns use actual elapsed days / 365; valuation uses the last shared published NAV date on or before the chosen comparison date. Missing full history shows N/A. The individual horizons and purchase dates are available alongside the results.
 
 ## Tech stack
 

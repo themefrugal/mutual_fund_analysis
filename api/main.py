@@ -14,7 +14,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from api.core.cagr import get_all_cagrs, get_cagr_stats
+from api.core.cagr import cagr_distributions, get_all_cagrs, get_cagr_stats
 from api.core.common import clean_float
 from api.core.compare import cached_compare_analysis
 from api.core.funds import get_scheme_codes
@@ -28,7 +28,7 @@ from api.core.past_forward import (
     scatter_metric_matrices,
     summarize_observations,
 )
-from api.core.rolling import rolling_sip_xirr_records
+from api.core.rolling import align_rolling_sip, rolling_sip_xirr as calculate_rolling_sip, rolling_sip_xirr_records
 from api.core.sip import sip_analysis
 from api.core.stp import stp_analysis
 from api.core.swp import swp_analysis
@@ -39,6 +39,7 @@ from api.models.schemas import (
     CompareResult,
     FundItem,
     NAVPoint,
+    NAVRange,
     PastForwardRequest,
     RollingXIRRPoint,
     SIPRequest,
@@ -126,6 +127,16 @@ def get_nav_history(scheme_code: str):
     ]
 
 
+@app.get("/api/nav/{scheme_code}/range", response_model=NAVRange, tags=["NAV"])
+def get_nav_range(scheme_code: str):
+    code = _resolve_scheme_code(scheme_code)
+    try:
+        dates = get_nav(code)["date"]
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"first_date": dates.min().date().isoformat(), "last_date": dates.max().date().isoformat()}
+
+
 @app.get("/api/cagr/{scheme_code}", response_model=list[CAGRPoint], tags=["CAGR"])
 def get_cagr_history(scheme_code: str):
     """Return rolling CAGR time-series for holding periods of 1-10 years."""
@@ -154,6 +165,15 @@ def get_cagr_statistics(scheme_code: str):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+@app.get("/api/cagr/{scheme_code}/distributions", tags=["CAGR"])
+def get_cagr_distributions(scheme_code: str):
+    code = _resolve_scheme_code(scheme_code)
+    try:
+        return _frame_records(cagr_distributions(get_all_cagrs(code)))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @app.post("/api/past-forward", tags=["Past vs Forward Returns"])
 def analyze_past_forward_returns(req: PastForwardRequest):
     """Expose the existing within-fund past-to-forward analysis to all UIs."""
@@ -173,10 +193,12 @@ def analyze_past_forward_returns(req: PastForwardRequest):
         if observations.empty:
             raise HTTPException(status_code=422, detail="No complete backward and forward return windows are available for these settings.")
         summary = summarize_observations(observations, config)
-        target = req.target_return
-        if target is None:
-            target = current_trailing if current_trailing is not None else float(observations["trailing_cagr"].median())
+        baseline_target = current_trailing if current_trailing is not None else float(observations["trailing_cagr"].median())
+        target = baseline_target if req.target_return is None else req.target_return
         matched, conditional = nearest_conditional_observations(observations, float(target), req.hurdle_rate)
+        baseline_conditional = conditional
+        if target != baseline_target:
+            _, baseline_conditional = nearest_conditional_observations(observations, baseline_target, req.hurdle_rate)
         zoned, zone_summary = return_zones(observations, req.hurdle_rate)
         matrices = scatter_metric_matrices(navs, req.frequency, req.non_overlapping, req.start_date or navs["date"].min(), req.end_date or navs["date"].max())
     except HTTPException:
@@ -193,7 +215,7 @@ def analyze_past_forward_returns(req: PastForwardRequest):
         "matched_observations": _frame_records(matched),
         "zones": _frame_records(zoned),
         "zone_summary": _frame_records(zone_summary),
-        "narrative": generate_narrative(summary, conditional, config, current_trailing),
+        "narrative": generate_narrative(summary, baseline_conditional, config, current_trailing),
         "matrices": {name: matrix.to_dict(orient="split") for name, matrix in matrices.items()},
     }
 
@@ -246,6 +268,46 @@ def rolling_sip_xirr(req: _RollingXIRRRequest):
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class _RollingComparisonRequest(_RollingXIRRRequest):
+    comparison_codes: list[str]
+
+
+@app.post("/api/sip/rolling-comparison", tags=["SIP"])
+def compare_rolling_sip(req: _RollingComparisonRequest):
+    codes = _validate_scheme_codes([req.scheme_code, *req.comparison_codes])
+    if len(codes) > 6 or len(set(codes)) != len(codes):
+        raise HTTPException(status_code=422, detail="Choose up to five distinct comparison funds.")
+    frames = {}
+    unavailable = []
+    try:
+        for code in codes:
+            try:
+                nav = get_nav(code)
+            except ValueError:
+                if code == codes[0]:
+                    raise
+                unavailable.append(code)
+                continue
+            frames[code] = calculate_rolling_sip(
+                nav, req.window_years, req.monthly_amount, req.step_up_pct, req.frequency
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    base = frames[codes[0]].dropna(subset=["xirr"])
+    aligned = align_rolling_sip(frames)
+    compared = len(frames) > 1 and not aligned.empty
+    stats = aligned[list(frames)].describe().T if compared else base[["xirr"]].rename(columns={"xirr": codes[0]}).describe().T
+    stats.index.name = "scheme_code"
+    return {
+        "base": _frame_records(base.rename(columns={"startDate": "start_date", "endDate": "end_date"})),
+        "comparison": _frame_records(aligned.rename(columns={"startDate": "start_date", "endDate": "end_date"})) if compared else [],
+        "comparison_codes": list(frames)[1:],
+        "unavailable_codes": unavailable,
+        "statistics": _frame_records(stats.reset_index()) if not base.empty else [],
+    }
 
 
 @app.post("/api/swp", response_model=SWPResult, tags=["SWP"])
@@ -309,6 +371,9 @@ def compare_funds(req: CompareRequest):
             scheme_codes=scheme_codes,
             from_date=req.from_date,
             combo_weights=req.combo_weights,
+            cagr_n=req.cagr_n,
+            xirr_n=req.xirr_n,
+            n_point_as_of=req.n_point_as_of,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

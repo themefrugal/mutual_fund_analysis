@@ -17,8 +17,9 @@ import {
   ReferenceLine,
 } from 'recharts'
 import { useFund } from '@/lib/FundContext'
-import { apiSIP, apiRollingXIRR, type SIPResult, type RollingXIRRPoint } from '@/lib/api'
-import { formatCurrency, formatPct } from '@/lib/utils'
+import { useNAVDates } from '@/lib/useNAVDates'
+import { apiSIP, apiRollingComparison, type SIPResult, type RollingComparison, type RollingXIRRPoint } from '@/lib/api'
+import { formatCurrency, formatPct, matchesFundSearch } from '@/lib/utils'
 import MetricCard from '@/components/MetricCard'
 
 function sample<T>(arr: T[], max: number): T[] {
@@ -47,12 +48,18 @@ function buildHistogram(points: RollingXIRRPoint[], bins = 40) {
 }
 
 export default function SIPPage() {
-  const { selectedCode, selectedName } = useFund()
+  const { selectedCode } = useFund()
+  return <SIPCalculator key={selectedCode} />
+}
 
-  const [startDate, setStartDate] = useState('2015-01-01')
-  const [endDate, setEndDate] = useState('2024-01-01')
-  const [monthlyAmount, setMonthlyAmount] = useState(5000)
-  const [stepUp, setStepUp] = useState(0)
+const ROLLING_COLORS = ['#f59e0b', '#60a5fa', '#34d399', '#a78bfa', '#f472b6', '#fb923c']
+
+function SIPCalculator() {
+  const { selectedCode, selectedName, funds } = useFund()
+
+  const { startDate, endDate, setStartDate, setEndDate, range, valid: validDates, error: dateError } = useNAVDates(selectedCode)
+  const [monthlyAmount, setMonthlyAmount] = useState(1000)
+  const [stepUp, setStepUp] = useState(5)
   const [result, setResult] = useState<SIPResult | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -61,12 +68,15 @@ export default function SIPPage() {
   const [rollAmount, setRollAmount] = useState(1000)
   const [rollStepUp, setRollStepUp] = useState(0)
   const [rollFrequency, setRollFrequency] = useState<'Monthly' | 'Weekly' | 'Daily'>('Monthly')
-  const [rollResult, setRollResult] = useState<RollingXIRRPoint[] | null>(null)
+  const [rollResult, setRollResult] = useState<RollingComparison | null>(null)
+  const [comparisonCodes, setComparisonCodes] = useState<string[]>([])
+  const [search, setSearch] = useState('')
   const [rollLoading, setRollLoading] = useState(false)
   const [rollError, setRollError] = useState<string | null>(null)
 
   const run = async () => {
-    if (!selectedCode) return
+    if (!validDates || monthlyAmount < 100 || stepUp < 0) return
+    setResult(null)
     setLoading(true)
     setError(null)
     try {
@@ -86,11 +96,13 @@ export default function SIPPage() {
   }
 
   const runRolling = async () => {
-    if (!selectedCode) return
+    if (!selectedCode || !validRolling) return
+    setRollResult(null)
     setRollLoading(true)
     setRollError(null)
     try {
-      const r = await apiRollingXIRR({
+      const r = await apiRollingComparison({
+        comparison_codes: comparisonCodes,
         scheme_code: selectedCode,
         window_years: rollWindowYears,
         monthly_amount: rollAmount,
@@ -122,7 +134,12 @@ export default function SIPPage() {
     }))
   })()
 
-  const rollPoints = (rollResult ?? []).filter((p) => p.xirr != null)
+  const validRolling = Number.isInteger(rollWindowYears) && rollWindowYears >= 1 && rollWindowYears <= 20 && rollAmount >= 100 && rollStepUp >= 0
+  const fundName = (code: string) => funds.find((fund) => fund.schemeCode === code)?.schemeName ?? code
+  const rollPoints = rollResult?.base ?? []
+  const aligned = rollResult?.comparison ?? []
+  const alignedCodes = aligned.length > 0 ? [selectedCode, ...(rollResult?.comparison_codes ?? [])] : []
+  const searchMatches = search.trim() ? funds.filter((fund) => fund.schemeCode !== selectedCode && !comparisonCodes.includes(fund.schemeCode) && matchesFundSearch(search, fund)).slice(0, 15) : []
   const hist = buildHistogram(rollPoints)
 
   return (
@@ -145,22 +162,22 @@ export default function SIPPage() {
           </div>
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-muted uppercase tracking-wider">Annual Step-Up (%)</label>
-            <input type="number" value={stepUp} onChange={(e) => setStepUp(+e.target.value)} min={0} max={50} step={1}
+            <input type="number" value={stepUp} onChange={(e) => setStepUp(+e.target.value)} min={0} step={1}
               className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-text outline-none focus:border-accent" />
           </div>
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-muted uppercase tracking-wider">Start Date</label>
-            <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)}
+            <input type="date" min={range?.first_date} max={range?.last_date} value={startDate} onChange={(e) => setStartDate(e.target.value)}
               className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-text outline-none focus:border-accent" />
           </div>
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-muted uppercase tracking-wider">End Date</label>
-            <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)}
+            <input type="date" min={range?.first_date} max={range?.last_date} value={endDate} onChange={(e) => setEndDate(e.target.value)}
               className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-text outline-none focus:border-accent" />
           </div>
         </div>
         <div className="mt-4">
-          <button onClick={run} disabled={!selectedCode || loading}
+          <button onClick={run} disabled={!validDates || monthlyAmount < 100 || stepUp < 0 || loading}
             className="rounded-lg bg-accent px-5 py-2 text-sm font-semibold text-bg hover:bg-accent-hover disabled:opacity-50 transition-colors">
             {loading ? 'Calculating…' : 'Run SIP Analysis'}
           </button>
@@ -170,6 +187,7 @@ export default function SIPPage() {
 
       {error && <div className="rounded-xl border border-loss/30 bg-loss/10 p-4 text-loss text-sm">{error}</div>}
 
+      {dateError && <p className="text-sm text-loss">{dateError}</p>}
       {result && (
         <>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -258,7 +276,7 @@ export default function SIPPage() {
           </div>
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-muted uppercase tracking-wider">Annual Step-Up (%)</label>
-            <input type="number" value={rollStepUp} onChange={(e) => setRollStepUp(+e.target.value)} min={0} max={50} step={1}
+            <input type="number" value={rollStepUp} onChange={(e) => setRollStepUp(+e.target.value)} min={0} step={1}
               className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-text outline-none focus:border-accent" />
           </div>
           <div className="space-y-1.5">
@@ -269,11 +287,42 @@ export default function SIPPage() {
             </select>
           </div>
         </div>
-        <button onClick={runRolling} disabled={!selectedCode || rollLoading}
+        <button onClick={runRolling} disabled={!selectedCode || !validRolling || rollLoading}
           className="rounded-lg bg-accent px-5 py-2 text-sm font-semibold text-bg hover:bg-accent-hover disabled:opacity-50 transition-colors">
           {rollLoading ? 'Computing…' : 'Compute Rolling XIRR'}
         </button>
 
+        <div className="mt-4 space-y-2">
+          <label className="block text-xs text-muted">
+            Compare up to five additional funds
+            <input type="search" value={search} onChange={(event) => setSearch(event.target.value)}
+              disabled={comparisonCodes.length >= 5 || rollLoading}
+              placeholder="Search funds by name or code"
+              className="mt-1 block w-full rounded-lg border border-border bg-bg p-2 text-sm text-text" />
+          </label>
+          {search.trim() && <ul className="max-h-44 overflow-auto rounded-lg border border-border p-1 text-sm">
+            {searchMatches.map((fund) => <li key={fund.schemeCode}><button type="button"
+              className="w-full rounded px-2 py-1.5 text-left hover:bg-bg"
+              onClick={() => { setComparisonCodes([...comparisonCodes, fund.schemeCode]); setSearch(''); setRollResult(null) }}>
+              {fund.schemeName}
+            </button></li>)}
+            {searchMatches.length === 0 && <li className="p-2 text-muted">No matching funds.</li>}
+          </ul>}
+          <div className="flex flex-wrap gap-2">
+            {comparisonCodes.map((code) => <button key={code} type="button" disabled={rollLoading}
+              className="rounded-full border border-border px-3 py-1 text-xs"
+              aria-label={`Remove ${fundName(code)}`}
+              onClick={() => { setComparisonCodes(comparisonCodes.filter((chosen) => chosen !== code)); setRollResult(null) }}>
+              {fundName(code)} ×
+            </button>)}
+          </div>
+        </div>
+        {rollResult?.unavailable_codes.map((code) => <p key={code} className="mt-2 text-sm text-loss">NAV history unavailable for {fundName(code)}.</p>)}
+        {rollResult && rollResult.comparison_codes.length > 0 && rollPoints.length > 0 && (
+          <p className="mt-2 text-sm text-muted">
+            {aligned.length > 0 ? `Comparison uses ${aligned.length.toLocaleString()} SIP start dates shared by all displayed funds.` : 'The selected funds have no common rolling SIP start dates for these settings.'}
+          </p>
+        )}
         {rollError && <div className="mt-3 text-loss text-sm">{rollError}</div>}
 
         {rollResult && rollPoints.length === 0 && (
@@ -347,20 +396,42 @@ export default function SIPPage() {
                 XIRR by SIP End Date
               </h3>
               <ResponsiveContainer width="100%" height={220}>
-                <LineChart data={sample(rollPoints, 500)}>
+                <LineChart data={aligned.length ? sample(aligned, 500) : sample(rollPoints, 500)}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#1e2232" />
                   <XAxis dataKey="end_date" tick={{ fill: '#6b7280', fontSize: 10 }} tickLine={false}
                     axisLine={{ stroke: '#1e2232' }} tickFormatter={(v: string) => v.slice(0, 7)} interval="preserveStartEnd" />
                   <YAxis tick={{ fill: '#6b7280', fontSize: 10 }} tickLine={false}
                     axisLine={{ stroke: '#1e2232' }} tickFormatter={(v: number) => `${v.toFixed(0)}%`} width={48} />
                   <Tooltip contentStyle={{ background: '#0f1117', border: '1px solid #1e2232', borderRadius: 8, fontSize: 11, color: '#e2e8f0' }}
-                    formatter={(v) => [`${(v as number)?.toFixed(2)}%`, 'XIRR']}
+                    formatter={(value, name) => [formatPct(value as number), name]}
                     labelFormatter={(label, items) => `End ${label} · Start ${items?.[0]?.payload?.start_date ?? '—'}`} />
                   <ReferenceLine y={0} stroke="#1e2232" strokeDasharray="4 4" />
-                  <Line type="monotone" dataKey="xirr" name="XIRR" stroke="#f59e0b" strokeWidth={1.5} dot={false} connectNulls />
+                  {alignedCodes.length > 0 ? (
+                    <>
+                      <Legend />
+                      {alignedCodes.map((code, index) => <Line key={code} type="monotone" dataKey={code}
+                        name={fundName(code)} stroke={ROLLING_COLORS[index]} strokeWidth={1.5} dot={false} />)}
+                    </>
+                  ) : <Line type="monotone" dataKey="xirr" name={selectedName} stroke="#f59e0b" strokeWidth={1.5} dot={false} />}
                 </LineChart>
               </ResponsiveContainer>
             </div>
+            <details className="text-sm">
+              <summary className="cursor-pointer text-text">Rolling SIP descriptive statistics</summary>
+              <div className="mt-2 overflow-x-auto">
+                <table className="w-full text-right text-xs">
+                  <thead className="text-muted"><tr>
+                    <th className="p-2 text-left">Fund</th>
+                    {['Windows', 'Mean', 'Std. dev.', 'Min', 'P25', 'Median', 'P75', 'Max'].map((label) => <th key={label} className="p-2">{label}</th>)}
+                  </tr></thead>
+                  <tbody>{rollResult?.statistics.map((row) => <tr key={row.scheme_code} className="border-t border-border">
+                    <th className="p-2 text-left font-normal">{fundName(row.scheme_code)}</th>
+                    <td className="p-2">{row.count}</td>
+                    {['mean', 'std', 'min', '25%', '50%', '75%', 'max'].map((stat) => <td key={stat} className="p-2 font-mono">{formatPct(row[stat] as number | null)}</td>)}
+                  </tr>)}</tbody>
+                </table>
+              </div>
+            </details>
           </div>
         )}
       </div>

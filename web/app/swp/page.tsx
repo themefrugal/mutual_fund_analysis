@@ -12,6 +12,7 @@ import {
   Legend,
 } from 'recharts'
 import { useFund } from '@/lib/FundContext'
+import { useNAVDates } from '@/lib/useNAVDates'
 import { apiSWP, type SWPResult } from '@/lib/api'
 import { formatCurrency, formatPct } from '@/lib/utils'
 import MetricCard from '@/components/MetricCard'
@@ -23,18 +24,23 @@ function sample<T>(arr: T[], max: number): T[] {
 }
 
 export default function SWPPage() {
+  const { selectedCode } = useFund()
+  return <SWPCalculator key={selectedCode} />
+}
+
+function SWPCalculator() {
   const { selectedCode, selectedName } = useFund()
 
-  const [startDate, setStartDate] = useState('2015-01-01')
-  const [endDate, setEndDate] = useState('2024-01-01')
-  const [initialInvestment, setInitialInvestment] = useState(1000000)
-  const [monthlyWithdrawal, setMonthlyWithdrawal] = useState(8000)
+  const { startDate, endDate, setStartDate, setEndDate, range, valid: validDates, error: dateError } = useNAVDates(selectedCode)
+  const [initialInvestment, setInitialInvestment] = useState(100000)
+  const [monthlyWithdrawal, setMonthlyWithdrawal] = useState(1000)
   const [result, setResult] = useState<SWPResult | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const run = async () => {
-    if (!selectedCode) return
+    if (!validDates || initialInvestment < 1000 || monthlyWithdrawal < 100) return
+    setResult(null)
     setLoading(true)
     setError(null)
     try {
@@ -99,7 +105,7 @@ export default function SWPPage() {
             </label>
             <input
               type="date"
-              value={startDate}
+              min={range?.first_date} max={range?.last_date} value={startDate}
               onChange={(e) => setStartDate(e.target.value)}
               className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-text outline-none focus:border-accent"
             />
@@ -110,7 +116,7 @@ export default function SWPPage() {
             </label>
             <input
               type="date"
-              value={endDate}
+              min={range?.first_date} max={range?.last_date} value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
               className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-text outline-none focus:border-accent"
             />
@@ -119,7 +125,7 @@ export default function SWPPage() {
         <div className="mt-4">
           <button
             onClick={run}
-            disabled={!selectedCode || loading}
+            disabled={!validDates || initialInvestment < 1000 || monthlyWithdrawal < 100 || loading}
             className="rounded-lg bg-accent px-5 py-2 text-sm font-semibold text-bg hover:bg-accent-hover disabled:opacity-50 transition-colors"
           >
             {loading ? 'Calculating…' : 'Run SWP Analysis'}
@@ -130,6 +136,7 @@ export default function SWPPage() {
         </div>
       </div>
 
+      {dateError && <p className="text-sm text-loss">{dateError}</p>}
       {error && (
         <div className="rounded-xl border border-loss/30 bg-loss/10 p-4 text-loss text-sm">
           {error}
@@ -138,6 +145,7 @@ export default function SWPPage() {
 
       {result && (
         <>
+          {result.depleted_on && <p role="status" className="text-sm text-loss">Corpus depleted on {result.depleted_on}. Later withdrawals are capped at the remaining value.</p>}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <MetricCard
               label="XIRR"
@@ -229,6 +237,7 @@ export default function SWPPage() {
                   strokeWidth={1.5}
                   dot={false}
                 />
+                <Area type="monotone" dataKey="total" name="Corpus + withdrawals" stroke="#34d399" fill="none" strokeWidth={1.5} dot={false} />
               </AreaChart>
             </ResponsiveContainer>
           </div>

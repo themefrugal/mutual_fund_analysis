@@ -8,21 +8,24 @@ import { formatPct, gainLossClass } from '@/lib/utils'
 import { TrendingUp, Activity, PiggyBank } from 'lucide-react'
 
 export default function DashboardPage() {
+  const { selectedCode } = useFund()
+  return <Dashboard key={selectedCode} />
+}
+
+function Dashboard() {
   const { selectedCode, selectedName, loading: fundsLoading } = useFund()
   const [nav, setNav] = useState<NAVPoint[]>([])
   const [stats, setStats] = useState<CAGRStatPoint[]>([])
-  const [dataLoading, setDataLoading] = useState(false)
+  const [dataLoading, setDataLoading] = useState(Boolean(selectedCode))
 
   useEffect(() => {
     if (!selectedCode) return
-    setDataLoading(true)
+    let active = true
     Promise.all([apiNAV(selectedCode), apiCAGRStats(selectedCode)])
-      .then(([n, s]) => {
-        setNav(n)
-        setStats(s)
-      })
+      .then(([n, s]) => { if (active) { setNav(n); setStats(s) } })
       .catch(console.error)
-      .finally(() => setDataLoading(false))
+      .finally(() => { if (active) setDataLoading(false) })
+    return () => { active = false }
   }, [selectedCode])
 
   if (fundsLoading) {

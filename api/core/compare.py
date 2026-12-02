@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
+from math import isfinite
 import time
 
 import pandas as pd
@@ -11,11 +12,12 @@ from .cagr import get_cagr
 from .common import clean_float
 from .funds import get_scheme_codes
 from .nav import get_nav
+from .n_point import n_point_comparison, published_navs
 
 
 _COMPARE_CACHE_TTL_SECONDS = 12 * 60 * 60
 _COMPARE_CACHE_MAX_ENTRIES = 64
-_compare_cache: OrderedDict[tuple[tuple[str, ...], str, tuple[float, ...] | None], tuple[float, dict]] = OrderedDict()
+_compare_cache: OrderedDict[tuple, tuple[float, dict]] = OrderedDict()
 
 
 @dataclass
@@ -24,6 +26,7 @@ class ComparisonData:
     fund_names: list[str]
     plot_names: list[str]
     drawdown_recovery: list[dict]
+    published_histories: dict[str, pd.DataFrame] = field(default_factory=dict)
 
 
 def validate_combo_weights(weights: list[float] | None, expected_count: int) -> None:
@@ -31,9 +34,9 @@ def validate_combo_weights(weights: list[float] | None, expected_count: int) -> 
         return
     if len(weights) != expected_count:
         raise ValueError("combo_weights length must match comparison funds.")
-    if any(weight < 0 for weight in weights):
-        raise ValueError("combo_weights cannot contain negative values.")
-    if abs(sum(weights) - 100.0) > 0.01:
+    if any(not isfinite(weight) or weight < 0 for weight in weights):
+        raise ValueError("combo_weights must be finite and non-negative.")
+    if abs(sum(weights) - 100.0) > 0.010000001:
         raise ValueError("combo_weights must sum to 100.0.")
 
 
@@ -51,6 +54,7 @@ def build_comparison_data(
     list_navs: list[pd.DataFrame] = []
     fund_names: list[str] = []
     recovery: list[dict] = []
+    histories: dict[str, pd.DataFrame] = {}
 
     for code in scheme_codes:
         scheme_code = str(code).strip()
@@ -58,6 +62,7 @@ def build_comparison_data(
         name = _resolve_fund_name(df_mfs, scheme_code)
         name = _unique_name(name, fund_names)
         fund_names.append(name)
+        histories[name] = published_navs(df_nav)
         list_navs.append(df_nav.set_index("date").rename(columns={"nav": name})[[name]])
         recovery.append(drawdown_recovery(df_nav, name))
 
@@ -73,6 +78,10 @@ def build_comparison_data(
             wt_cols.append(col)
         df_nav_all["combo"] = df_nav_all[wt_cols].sum(axis=1)
         plot_names.append("combo")
+        common_reported = pd.DatetimeIndex(histories[combo_fund_names[0]]["date"])
+        for name in combo_fund_names[1:]:
+            common_reported = common_reported.intersection(pd.DatetimeIndex(histories[name]["date"]))
+        histories["combo"] = df_nav_all.loc[df_nav_all.index.isin(common_reported), ["combo"]].reset_index().rename(columns={"combo": "nav"})
 
     df_nav_all = df_nav_all[plot_names].dropna()
     if df_nav_all.empty:
@@ -83,6 +92,7 @@ def build_comparison_data(
         fund_names=fund_names,
         plot_names=plot_names,
         drawdown_recovery=recovery,
+        published_histories=histories,
     )
 
 
@@ -173,16 +183,22 @@ def growth_long(
 
 def compare_analysis(
     scheme_codes: list[str],
-    from_date: date,
+    from_date: date | None,
     combo_weights: list[float] | None = None,
+    cagr_n: int = 3,
+    xirr_n: int = 3,
+    n_point_as_of: date | None = None,
 ) -> dict:
     data = build_comparison_data(scheme_codes, combo_weights)
+    if from_date is None:
+        from_date = data.nav_wide.index.min().date()
     rebased = rebased_nav_long(data, from_date)
     drawdown = drawdown_long(rebased)
     rolling_cagr = rolling_cagr_long(data, from_date=from_date)
     growth = growth_long(data, from_date=from_date)
 
     return {
+        "n_point": n_point_comparison(data.published_histories, from_date, cagr_n, xirr_n, n_point_as_of),
         "funds": [
             {
                 "name": name,
@@ -227,14 +243,18 @@ def compare_analysis(
 
 def cached_compare_analysis(
     scheme_codes: list[str],
-    from_date: date,
+    from_date: date | None,
     combo_weights: list[float] | None = None,
+    cagr_n: int = 3,
+    xirr_n: int = 3,
+    n_point_as_of: date | None = None,
 ) -> dict:
     """Reuse a completed comparison while the API process remains alive."""
     key = (
         tuple(str(code).strip() for code in scheme_codes),
-        from_date.isoformat(),
+        from_date,
         tuple(float(weight) for weight in combo_weights) if combo_weights is not None else None,
+        cagr_n, xirr_n, n_point_as_of.isoformat() if n_point_as_of is not None else None,
     )
     now = time.time()
     cached = _compare_cache.get(key)
@@ -242,7 +262,8 @@ def cached_compare_analysis(
         _compare_cache.move_to_end(key)
         return cached[1]
 
-    result = compare_analysis(list(key[0]), from_date, list(key[2]) if key[2] is not None else None)
+    result = compare_analysis(list(key[0]), from_date, list(key[2]) if key[2] is not None else None,
+                              cagr_n=cagr_n, xirr_n=xirr_n, n_point_as_of=n_point_as_of)
     _compare_cache[key] = (now, result)
     _compare_cache.move_to_end(key)
     while len(_compare_cache) > _COMPARE_CACHE_MAX_ENTRIES:

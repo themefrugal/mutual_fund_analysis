@@ -152,7 +152,11 @@ def return_zones(observations: pd.DataFrame, hurdle_rate: float) -> tuple[pd.Dat
     if observations.empty:
         return observations.copy(), pd.DataFrame()
     zoned = observations.copy()
-    zoned["zone"] = pd.qcut(zoned["trailing_cagr"].rank(method="first"), 3, labels=["Low", "Middle", "High"])
+    if len(zoned) == 1:
+        zoned["zone"] = "Middle"
+    else:
+        ranks = zoned["trailing_cagr"].rank(method="first")
+        zoned["zone"] = pd.qcut(ranks, 3, labels=["Low", "Middle", "High"])
     rows = []
     for zone, group in zoned.groupby("zone", observed=True):
         future = group["forward_cagr"]

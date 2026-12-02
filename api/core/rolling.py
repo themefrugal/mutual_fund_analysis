@@ -133,3 +133,15 @@ def rolling_sip_xirr_records(
             df["xirr"],
         )
     ]
+
+
+def align_rolling_sip(frames: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """Compare funds only on SIP start dates with a valid XIRR for every fund."""
+    series = [
+        frame.dropna(subset=["xirr"]).set_index("startDate")["xirr"].rename(code)
+        for code, frame in frames.items()
+    ]
+    aligned = pd.concat(series, axis=1, join="inner").sort_index()
+    end_dates = next(iter(frames.values())).set_index("startDate")["endDate"]
+    aligned.insert(0, "endDate", end_dates.reindex(aligned.index))
+    return aligned.reset_index()

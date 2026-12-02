@@ -13,6 +13,11 @@ export interface NAVPoint {
   nav: number | null
 }
 
+export interface NAVRange {
+  first_date: string
+  last_date: string
+}
+
 export interface CAGRPoint {
   date: string
   years: number
@@ -27,6 +32,12 @@ export interface CAGRStatPoint {
   mean: number | null
   p75: number | null
   max: number | null
+}
+
+export interface CAGRDistributionPoint {
+  cagr: number
+  years: number
+  density: number
 }
 
 export interface SIPRequest {
@@ -67,6 +78,7 @@ export interface SWPSeriesPoint {
 
 export interface SWPResult {
   xirr: number | null
+  depleted_on: string | null
   series: SWPSeriesPoint[]
 }
 
@@ -98,9 +110,12 @@ export interface STPResult {
 
 export interface CompareRequest {
   scheme_codes: string[]
-  from_date: string
+  from_date?: string
   // Weights for comparison funds only: scheme_codes[1:].
   combo_weights?: number[]
+  cagr_n?: number
+  xirr_n?: number
+  n_point_as_of?: string
 }
 
 export interface FundSeries {
@@ -147,6 +162,13 @@ export interface CompareResult {
   rolling_cagr: RollingCAGRPoint[]
   drawdown_recovery: DrawdownRecoveryPoint[]
   growth_series: GrowthPoint[]
+  n_point: {
+    cagr_n: number
+    xirr_n: number
+    as_of_date: string | null
+    summary: { mf: string; cagr: number | null; xirr: number | null; horizons: { years: number; target_date: string; investment_date: string; cagr: number | null }[] }[]
+    series: { date: string; mf: string; cagr: number | null; xirr: number | null }[]
+  }
 }
 
 export interface RollingXIRRRequest {
@@ -155,6 +177,14 @@ export interface RollingXIRRRequest {
   monthly_amount: number
   step_up_pct: number
   frequency: 'Monthly' | 'Weekly' | 'Daily'
+}
+
+export interface RollingComparison {
+  base: RollingXIRRPoint[]
+  comparison: Record<string, string | number | null>[]
+  comparison_codes: string[]
+  unavailable_codes: string[]
+  statistics: Array<{ scheme_code: string } & Record<string, string | number | null>>
 }
 
 export interface PastForwardRequest {
@@ -230,11 +260,15 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 
 export const apiFunds = () => get<FundItem[]>('/api/funds')
 export const apiNAV = (code: string) => get<NAVPoint[]>(`/api/nav/${code}`)
+export const apiNAVRange = (code: string) => get<NAVRange>(`/api/nav/${code}/range`)
 export const apiCAGR = (code: string) => get<CAGRPoint[]>(`/api/cagr/${code}`)
 export const apiCAGRStats = (code: string) => get<CAGRStatPoint[]>(`/api/cagr/${code}/stats`)
+export const apiCAGRDistributions = (code: string) => get<CAGRDistributionPoint[]>(`/api/cagr/${code}/distributions`)
 export const apiSIP = (req: SIPRequest) => post<SIPResult>('/api/sip', req)
 export const apiSWP = (req: SWPRequest) => post<SWPResult>('/api/swp', req)
 export const apiSTP = (req: STPRequest) => post<STPResult>('/api/stp', req)
 export const apiCompare = (req: CompareRequest) => post<CompareResult>('/api/compare', req)
 export const apiRollingXIRR = (req: RollingXIRRRequest) => post<RollingXIRRPoint[]>('/api/sip/rolling-xirr', req)
+export const apiRollingComparison = (req: RollingXIRRRequest & { comparison_codes: string[] }) =>
+  post<RollingComparison>('/api/sip/rolling-comparison', req)
 export const apiPastForward = (req: PastForwardRequest) => post<PastForwardResult>('/api/past-forward', req)

@@ -7,7 +7,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import plotly.express as px
-import plotly.figure_factory as ff
 import plotly.graph_objects as go
 import streamlit as st
 
@@ -15,17 +14,19 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from api.core.cagr import get_cagr  # noqa: E402
+from api.core.cagr import cagr_distributions, get_cagr  # noqa: E402
 from api.core.compare import (  # noqa: E402
     build_comparison_data,
     drawdown_long,
     growth_long,
     rebased_nav_long,
     rolling_cagr_long,
+    validate_combo_weights,
 )
 from api.core.common import validate_date_range  # noqa: E402
 from api.core.funds import get_scheme_codes as core_get_scheme_codes  # noqa: E402
 from api.core.nav import get_nav as core_get_nav  # noqa: E402
+from api.core.n_point import n_point_comparison  # noqa: E402
 from api.core.past_forward import (  # noqa: E402
     AnalysisConfig,
     FREQUENCIES,
@@ -36,7 +37,7 @@ from api.core.past_forward import (  # noqa: E402
     scatter_metric_matrices,
     summarize_observations,
 )
-from api.core.rolling import rolling_sip_xirr  # noqa: E402
+from api.core.rolling import align_rolling_sip, rolling_sip_xirr  # noqa: E402
 from api.core.sip import sip_analysis  # noqa: E402
 from api.core.stp import stp_analysis  # noqa: E402
 from api.core.swp import swp_analysis  # noqa: E402
@@ -104,12 +105,7 @@ def parse_weights(weight_text: str, expected_count: int) -> list[float]:
         weights = [float(x.strip()) for x in weight_text.split(",") if x.strip()]
     except ValueError as exc:
         raise ValueError("Weights must be comma-separated numbers.") from exc
-    if len(weights) != expected_count:
-        raise ValueError(f"Enter exactly {expected_count} weights.")
-    if any(w < 0 for w in weights):
-        raise ValueError("Weights cannot be negative.")
-    if abs(sum(weights) - 100.0) > 0.01:
-        raise ValueError("Weights must add up to 100.0.")
+    validate_combo_weights(weights, expected_count)
     return weights
 
 
@@ -121,6 +117,12 @@ def records_to_df(records: list[dict]) -> pd.DataFrame:
 
 
 def render_nav(df_navs: pd.DataFrame) -> None:
+    nav = df_navs["nav"]
+    latest, high, return_card, count = st.columns(4)
+    latest.metric("Latest NAV", f"₹{nav.iloc[-1]:,.4f}")
+    high.metric("All-time high", f"₹{nav.max():,.4f}")
+    return_card.metric("Since first available NAV", f"{(nav.iloc[-1] / nav.iloc[0] - 1):.1%}")
+    count.metric("Calendar days", f"{len(nav):,}")
     section("Net asset value", "Daily NAV across the available history. Use the scale control to change the chart display.")
     nav_log_y = st.checkbox("Log Y-Axis", value=True, key="nav_log_y")
     plot_chart(px.line(df_navs, x="date", y="nav", log_y=nav_log_y), width="stretch")
@@ -152,16 +154,12 @@ def render_cagr(df_navs: pd.DataFrame) -> None:
     section("Returns by holding period", "Minimum and maximum CAGR for each holding period.")
     plot_chart(px.line(df_yield_long, x="years", y="cagr", color="stat", markers=True), width="stretch")
 
-    hist_data = []
-    labels = []
-    for y in range(1, 11):
-        values = df_cagrs.loc[df_cagrs["years"] == y, "cagr"].dropna().values
-        if len(values) > 1:
-            hist_data.append(values)
-            labels.append(f"{y}Y")
-    if hist_data:
+    distributions = cagr_distributions(df_cagrs)
+    if not distributions.empty:
         section("Return distributions")
-        plot_chart(ff.create_distplot(hist_data, labels, show_hist=False, show_rug=False), width="stretch")
+        distributions["period"] = distributions["years"].astype(str) + "Y"
+        plot_chart(px.line(distributions, x="cagr", y="density", color="period",
+                           labels={"cagr": "CAGR (%)", "density": "Density", "period": "Holding period"}), width="stretch")
 
     valid_years = sorted(df_cagrs.loc[df_cagrs["cagr"].notna(), "years"].unique().tolist())
     if not valid_years:
@@ -196,7 +194,7 @@ def render_past_vs_forward(df_navs: pd.DataFrame, fund_name: str) -> None:
     with st.container(border=True, key="mf-panel-0"):
         c1, c2, c3, c4 = st.columns(4)
         with c1:
-            backward_years = st.selectbox("Trailing period", [1, 2, 3, 5], index=1, format_func=lambda y: f"{y} years")
+            backward_years = st.selectbox("Trailing period", list(range(1, 11)), index=1, format_func=lambda y: f"{y} years")
         with c2:
             forward_years = st.selectbox("Forward period", list(range(1, 11)), index=2, format_func=lambda y: f"{y} years")
         with c3:
@@ -369,8 +367,8 @@ def render_comparison(df_mfs: pd.DataFrame, sel_name: str) -> None:
     section("Comparison settings", "Select up to five comparison funds. The fund in the sidebar remains the base fund.")
     with st.container(border=True, key="mf-panel-2"):
         check_combo = st.checkbox("Compare against a combination of MF?", value=False)
-        names_comp = st.multiselect("Select Mutual Funds to Compare:", df_mfs.schemeName.unique(), max_selections=5)
-        all_names = [sel_name] + [name for name in names_comp if name != sel_name]
+        names_comp = st.multiselect("Select Mutual Funds to Compare:", [name for name in df_mfs.schemeName.unique() if name != sel_name], max_selections=5)
+        all_names = [sel_name, *names_comp]
         scheme_codes = [get_selected_code(df_mfs, name) for name in all_names]
         weights = None
 
@@ -378,8 +376,8 @@ def render_comparison(df_mfs: pd.DataFrame, sel_name: str) -> None:
             if not names_comp:
                 st.warning("Select at least one comparison fund to build a weighted combo.")
                 return
-            default = ", ".join([str(round(100 / len(names_comp), 2))] * len(names_comp))
-            wt_text = st.text_input("Weightage for comparison funds only:", value=default)
+            default = ", ".join([f"{100 / len(names_comp):.2f}"] * len(names_comp))
+            wt_text = st.text_input("Weightage for comparison funds only:", value=default, key=f"weights_{tuple(scheme_codes)}")
             try:
                 weights = parse_weights(wt_text, len(names_comp))
                 st.success("Weights add up to 100.0.")
@@ -432,9 +430,43 @@ def render_comparison(df_mfs: pd.DataFrame, sel_name: str) -> None:
         width="stretch", colors=fund_colors,
     )
 
+    section("N-point returns", "Compare annual entry points ending on the same date.")
+    nc1, nc2, nc3 = st.columns(3)
+    with nc1:
+        cagr_n = st.number_input("N-point CAGR · n", min_value=1, max_value=30, value=3, step=1)
+    with nc2:
+        xirr_n = st.number_input("N-point XIRR · n", min_value=1, max_value=30, value=3, step=1)
+    with nc3:
+        n_as_of = st.date_input("N-point comparison date", value=max_date, min_value=min_date, max_value=max_date)
+    points = n_point_comparison(comp.published_histories, from_date, int(cagr_n), int(xirr_n), n_as_of)
+    st.caption("CAGR averages the annualized returns from 1 through n years ago. XIRR uses equal annual purchases and one final redemption. "
+               "Purchases use the first published NAV on or after each anniversary; annualization uses actual days / 365.")
+    if points["as_of_date"] is None:
+        st.warning("No shared published NAV date is available on or before the comparison date.")
+    else:
+        st.caption(f"Valuation date: {points['as_of_date']} · last shared published NAV date on or before your selection. "
+                   "N/A means the full n-year history is unavailable. Historical charts begin at From Date.")
+        table = pd.DataFrame(points["summary"])[["mf", "cagr", "xirr"]]
+        table["CAGR rank"] = table["cagr"].rank(ascending=False, method="min").astype("Int64")
+        table["XIRR rank"] = table["xirr"].rank(ascending=False, method="min").astype("Int64")
+        data_table(table.sort_values("cagr", ascending=False).rename(columns={"mf": "Fund", "cagr": f"{cagr_n}-point CAGR (%)", "xirr": f"{xirr_n}-point XIRR (%)"}), width="stretch")
+        if all(row["cagr"] is None and row["xirr"] is None for row in points["summary"]):
+            st.info("Not enough history for these n values. Choose a smaller n or a later comparison date.")
+        details = [{"Fund": row["mf"], **h} for row in points["summary"] for h in row["horizons"]]
+        with st.expander("Annual entry dates and individual CAGR returns"):
+            if details:
+                data_table(pd.DataFrame(details).rename(columns={"years": "Years ago", "target_date": "Anniversary", "investment_date": "Published NAV date", "cagr": "CAGR (%)"}), width="stretch")
+        history = pd.DataFrame(points["series"])
+        if not history.empty:
+            for metric, n in [("cagr", cagr_n), ("xirr", xirr_n)]:
+                valid = history.dropna(subset=[metric])
+                if not valid.empty:
+                    plot_chart(px.line(valid, x="date", y=metric, color="mf", title=f"{n}-point {metric.upper()} over time",
+                                       labels={metric: "Annualized return (%)", "date": "Valuation date", "mf": "Fund"}), width="stretch", colors=fund_colors)
+
     section("Rolling CAGR comparison")
     sel_year = st.number_input("Investment Duration (Number of Years):", value=1, min_value=1, max_value=10, step=1)
-    df_cagr_all = rolling_cagr_long(comp, years=int(sel_year))
+    df_cagr_all = rolling_cagr_long(comp, from_date=from_date, years=int(sel_year))
     if df_cagr_all.empty:
         st.warning("Not enough history for the selected rolling CAGR period.")
     else:
@@ -442,26 +474,28 @@ def render_comparison(df_mfs: pd.DataFrame, sel_name: str) -> None:
 
     section("Drawdown comparison")
     df_drawdown = drawdown_long(df_rebased_long)
-    plot_chart(px.line(df_drawdown, x="date", y="draw_down", color="mf"), width="stretch", colors=fund_colors)
+    drawdown_chart = px.line(df_drawdown, x="date", y="draw_down", color="mf", labels={"draw_down": "Drawdown"})
+    drawdown_chart.update_yaxes(tickformat=".0%", hoverformat=".2%", rangemode="tozero")
+    plot_chart(drawdown_chart, width="stretch", colors=fund_colors)
 
     section("Growth of ₹1,000")
     sel_growth = st.number_input("Holding Period (Years):", value=5, min_value=1, max_value=10, step=1, key="growth_year")
-    df_growth = growth_long(comp, holding_years=int(sel_growth))
+    df_growth = growth_long(comp, from_date=from_date, holding_years=int(sel_growth))
     if not df_growth.empty:
         plot_chart(px.line(df_growth, x="date", y="end_value", color="mf"), width="stretch", colors=fund_colors)
     else:
         st.warning("Not enough history for the selected holding period.")
 
-def render_sip(sel_code: str, df_navs: pd.DataFrame, df_mfs: pd.DataFrame, sel_name: str) -> None:
+def render_sip(sel_code: str, df_navs: pd.DataFrame) -> None:
     section("Investment settings", "Amounts are in Indian rupees. Results update when you change a setting.")
     min_date = as_date(df_navs["date"].min())
     max_date = as_date(df_navs["date"].max())
     with st.container(border=True, key="mf-panel-3"):
         col1, col2, col3 = st.columns(3)
         with col1:
-            start_date = st.date_input("Start Date:", max(min_date, dt.date(2006, 5, 1)), min_value=min_date, max_value=max_date)
+            start_date = st.date_input("Start Date:", min_date, min_value=min_date, max_value=max_date, key=f"sip_start_{sel_code}")
         with col2:
-            end_date = st.date_input("End Date:", min(max_date, dt.date(2022, 4, 1)), min_value=min_date, max_value=max_date)
+            end_date = st.date_input("End Date:", max_date, min_value=min_date, max_value=max_date, key=f"sip_end_{sel_code}")
         with col3:
             monthly_amount = st.number_input("Monthly SIP Amount:", value=1000, min_value=100, step=100)
         step_up_pct = st.number_input("Annual Step-up (%):", value=5.0, min_value=0.0, step=1.0)
@@ -473,11 +507,16 @@ def render_sip(sel_code: str, df_navs: pd.DataFrame, df_mfs: pd.DataFrame, sel_n
         show_error(exc)
         return
 
-    st.metric("XIRR (%)", f"{result['xirr']:.2f}%" if result["xirr"] is not None else "N/A")
     df_series = records_to_df(result["series"])
     if df_series.empty:
         st.warning("No SIP series could be generated.")
         return
+    last = df_series.iloc[-1]
+    xirr, invested, value, gain = st.columns(4)
+    xirr.metric("XIRR", f"{result['xirr']:.2f}%" if result["xirr"] is not None else "N/A")
+    invested.metric("Total invested", f"₹{last['invested_amount']:,.2f}")
+    value.metric("Current value", f"₹{last['current_value']:,.2f}")
+    gain.metric("Gain / loss", f"₹{last['current_value'] - last['invested_amount']:,.2f}")
     df_long = pd.melt(df_series[["date", "invested_amount", "current_value"]], id_vars="date", var_name="component", value_name="amount")
     section("Invested amount vs current value")
     plot_chart(px.line(df_long, x="date", y="amount", color="component"), width="stretch")
@@ -489,7 +528,9 @@ def render_sip(sel_code: str, df_navs: pd.DataFrame, df_mfs: pd.DataFrame, sel_n
     df_norm_long = pd.melt(df_norm[["date", "invested_amount", "cum_units"]], id_vars="date", var_name="component", value_name="proportion")
     plot_chart(px.line(df_norm_long, x="date", y="proportion", color="component"), width="stretch")
 
-    st.write("---")
+
+def render_rolling_sip(df_navs: pd.DataFrame, df_mfs: pd.DataFrame, sel_name: str) -> None:
+    max_date = as_date(df_navs["date"].max())
     section("Rolling SIP analysis", "Compare outcomes by the date each SIP window ends. Investments remain monthly; frequency controls how often a new rolling window starts.")
     with st.container(border=True, key="mf-panel-4"):
         col1, col2, col3, col4 = st.columns(4)
@@ -522,7 +563,7 @@ def render_sip(sel_code: str, df_navs: pd.DataFrame, df_mfs: pd.DataFrame, sel_n
         max_selections=5,
         key="sip_rolling_comparison_funds",
     )
-    comparison = df_roll[["startDate", "endDate", "xirr"]].rename(columns={"xirr": sel_name})
+    rolling_by_fund = {sel_name: df_roll}
     for name in comparison_names:
         try:
             code = get_selected_code(df_mfs, name)
@@ -533,12 +574,9 @@ def render_sip(sel_code: str, df_navs: pd.DataFrame, df_mfs: pd.DataFrame, sel_n
         except Exception as exc:
             st.warning(f"Could not calculate rolling SIP returns for {name}: {exc}")
             continue
-        comparison = comparison.merge(
-            fund_roll[["startDate", "xirr"]].rename(columns={"xirr": name}),
-            on="startDate",
-            how="inner",
-        )
-    has_comparison = bool(comparison_names) and not comparison.empty and len(comparison.columns) > 3
+        rolling_by_fund[name] = fund_roll
+    comparison = align_rolling_sip(rolling_by_fund)
+    has_comparison = len(rolling_by_fund) > 1 and not comparison.empty
     if has_comparison:
         comparison_long = comparison.melt(id_vars=["startDate", "endDate"], var_name="Fund", value_name="xirr")
         line_fig = px.line(
@@ -579,27 +617,45 @@ def render_swp(sel_code: str, df_navs: pd.DataFrame) -> None:
         col1, col2 = st.columns(2)
         with col1:
             inv_amount = st.number_input("Amount Invested:", value=100000, min_value=1000, step=10000)
-            start_date = st.date_input("Start Date:", max(min_date, dt.date(2005, 4, 1)), min_value=min_date, max_value=max_date, key="st_date_swp")
+            start_date = st.date_input("Start Date:", min_date, min_value=min_date, max_value=max_date, key=f"swp_start_{sel_code}")
         with col2:
             red_amount = st.number_input("Monthly Withdrawn:", value=1000, min_value=100, step=100)
-            end_date = st.date_input("End Date:", min(max_date, dt.date(2022, 4, 1)), min_value=min_date, max_value=max_date, key="end_date_swp")
+            end_date = st.date_input("End Date:", max_date, min_value=min_date, max_value=max_date, key=f"swp_end_{sel_code}")
     try:
         result = swp_analysis(sel_code, start_date, end_date, float(inv_amount), float(red_amount))
     except Exception as exc:
         show_error(exc)
         return
-    st.metric("XIRR (%)", f"{result['xirr']:.2f}%" if result["xirr"] is not None else "N/A")
     if result.get("depleted_on"):
         st.warning(f"Corpus depleted on {result['depleted_on']}; later withdrawals are capped at available value.")
     df_series = records_to_df(result["series"])
+    last = df_series.iloc[-1]
+    xirr, withdrawals, remaining, value = st.columns(4)
+    xirr.metric("XIRR", f"{result['xirr']:.2f}%" if result["xirr"] is not None else "N/A")
+    withdrawals.metric("Total withdrawn", f"₹{last['cum_amount']:,.2f}")
+    remaining.metric("Remaining corpus", f"₹{last['cur_value']:,.2f}")
+    value.metric("Total value", f"₹{last['total']:,.2f}")
     df_long = pd.melt(df_series[["date", "inv_value", "cur_value", "cum_amount", "total"]], id_vars="date", var_name="component", value_name="amount")
     section("Corpus and withdrawals", "Track the remaining corpus alongside cumulative withdrawals.")
     plot_chart(px.line(df_long, x="date", y="amount", color="component"), width="stretch")
 
 
-def render_stp(df_mfs: pd.DataFrame, sel_name: str, sel_code: str) -> None:
+def render_stp(df_mfs: pd.DataFrame, sel_name: str, sel_code: str, df_navs: pd.DataFrame) -> None:
     section("Transfer settings", "Amounts are in Indian rupees. Transfers flow from the source fund to the selected target fund.")
-    source_name = st.selectbox("Source Fund (transfer FROM):", df_mfs.schemeName.unique(), key="stp_source")
+    source_name = st.selectbox("Source Fund (transfer FROM):", [name for name in df_mfs.schemeName.unique() if name != sel_name], index=None, key=f"stp_source_{sel_code}")
+    if source_name is None:
+        return
+    try:
+        source_code = get_selected_code(df_mfs, source_name)
+        source_navs = get_nav(source_code)
+    except ValueError as exc:
+        show_error(exc)
+        return
+    min_date = as_date(max(source_navs["date"].min(), df_navs["date"].min()))
+    max_date = as_date(min(source_navs["date"].max(), df_navs["date"].max()))
+    if min_date >= max_date:
+        st.warning("The source and target funds do not have a shared NAV date range.")
+        return
     with st.container(border=True, key="mf-panel-6"):
         source_column, target_column = st.columns(2)
         source_column.caption("FROM · SOURCE FUND")
@@ -610,12 +666,11 @@ def render_stp(df_mfs: pd.DataFrame, sel_name: str, sel_code: str) -> None:
         col1, col2 = st.columns(2)
         with col1:
             inv_amount = st.number_input("Amount Invested in Source:", value=100000, min_value=1000, step=10000, key="stp_inv")
-            start_date = st.date_input("Start Date:", dt.date(2010, 1, 1), key="stp_start")
+            start_date = st.date_input("Start Date:", min_date, min_value=min_date, max_value=max_date, key=f"stp_start_{source_code}_{sel_code}")
         with col2:
             transfer = st.number_input("Monthly Transfer Amount:", value=5000, min_value=100, step=500, key="stp_transfer")
-            end_date = st.date_input("End Date:", dt.date(2022, 1, 1), key="stp_end")
+            end_date = st.date_input("End Date:", max_date, min_value=min_date, max_value=max_date, key=f"stp_end_{source_code}_{sel_code}")
     try:
-        source_code = get_selected_code(df_mfs, source_name)
         result = stp_analysis(source_code, sel_code, start_date, end_date, float(inv_amount), float(transfer))
     except Exception as exc:
         show_error(exc)
@@ -678,9 +733,11 @@ elif page == "Past vs Forward Returns":
 elif page == "Comparative Analysis":
     render_comparison(df_mfs, sel_name)
 elif page == "SIP":
-    render_sip(sel_code, df_navs, df_mfs, sel_name)
+    render_sip(sel_code, df_navs)
+    st.divider()
+    render_rolling_sip(df_navs, df_mfs, sel_name)
 elif page == "SWP":
     render_swp(sel_code, df_navs)
 elif page == "STP":
-    render_stp(df_mfs, sel_name, sel_code)
+    render_stp(df_mfs, sel_name, sel_code, df_navs)
 

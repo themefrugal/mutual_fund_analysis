@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+from scipy.stats import gaussian_kde
 
 from .nav import get_nav
 
@@ -80,6 +81,21 @@ def get_cagr_stats(scheme_code: str) -> list[dict]:
                 )
             )
     return results
+
+
+def cagr_distributions(cagrs: pd.DataFrame) -> pd.DataFrame:
+    samples = {
+        int(year): group["cagr"].dropna().to_numpy()
+        for year, group in cagrs.groupby("years")
+    }
+    samples = {year: values for year, values in samples.items() if len(values) > 1 and np.ptp(values) > 0}
+    if not samples:
+        return pd.DataFrame(columns=["cagr", "years", "density"])
+    grid = np.linspace(min(values.min() for values in samples.values()), max(values.max() for values in samples.values()), 240)
+    return pd.concat(
+        [pd.DataFrame({"cagr": grid, "years": year, "density": gaussian_kde(values)(grid)}) for year, values in samples.items()],
+        ignore_index=True,
+    )
 
 
 def _clean(val: float) -> float | None:

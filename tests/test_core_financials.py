@@ -8,12 +8,13 @@ import pytest
 import api.core.compare as compare_core
 from api.core.funds import parse_amfi_latest_nav
 from api.core.compare import build_comparison_data, drawdown_long, growth_long, rebased_nav_long, rolling_cagr_long
-from api.core.rolling import rolling_sip_xirr, rolling_sip_xirr_records
+from api.core.rolling import align_rolling_sip, rolling_sip_xirr, rolling_sip_xirr_records
 from api.core.past_forward import (
     AnalysisConfig,
     build_observations,
     generate_narrative,
     nearest_conditional_observations,
+    return_zones,
     scatter_metric_matrices,
     summarize_observations,
 )
@@ -24,6 +25,24 @@ from api.core.swp import swp_analysis
 
 def nav_frame(start: str, end: str, nav: float = 10.0) -> pd.DataFrame:
     return pd.DataFrame({"date": pd.date_range(start=start, end=end, freq="D"), "nav": nav})
+
+
+def test_rolling_sip_comparison_requires_valid_shared_start_dates():
+    dates = pd.date_range("2022-01-01", periods=4)
+    base = pd.DataFrame({"startDate": dates[:3], "endDate": dates[:3] + pd.DateOffset(years=1), "xirr": [1.0, 2.0, 3.0]})
+    other = pd.DataFrame({"startDate": dates[1:], "endDate": dates[1:] + pd.DateOffset(years=1), "xirr": [4.0, None, 6.0]})
+    aligned = align_rolling_sip({"base": base, "other": other})
+    assert aligned.to_dict("records") == [
+        {"startDate": dates[1], "endDate": dates[1] + pd.DateOffset(years=1), "base": 2.0, "other": 4.0}
+    ]
+    assert align_rolling_sip({"base": base, "other": other.iloc[:0]}).empty
+
+
+def test_return_zones_support_a_single_complete_window():
+    observations = pd.DataFrame({"trailing_cagr": [3.0], "forward_cagr": [12.0]})
+    zones, summary = return_zones(observations, hurdle_rate=10.0)
+    assert zones["zone"].tolist() == ["Middle"]
+    assert summary.loc[0, "median_forward"] == 12.0
 
 
 def test_parse_amfi_latest_nav_uses_scheme_name_column():
@@ -225,7 +244,7 @@ def test_compare_core_builds_combo_and_shared_frames(monkeypatch):
 def test_cached_compare_analysis_reuses_identical_request(monkeypatch):
     calls = 0
 
-    def fake_compare(scheme_codes, from_date, combo_weights=None):
+    def fake_compare(scheme_codes, from_date, combo_weights=None, **kwargs):
         nonlocal calls
         calls += 1
         return {"funds": [scheme_codes, from_date.isoformat(), combo_weights]}

@@ -14,6 +14,7 @@ import {
   Legend,
 } from 'recharts'
 import { useFund } from '@/lib/FundContext'
+import { useNAVDates } from '@/lib/useNAVDates'
 import { apiSTP, type STPResult } from '@/lib/api'
 import { formatCurrency, formatPct } from '@/lib/utils'
 import MetricCard from '@/components/MetricCard'
@@ -25,23 +26,28 @@ function sample<T>(arr: T[], max: number): T[] {
 }
 
 export default function STPPage() {
+  const { selectedCode } = useFund()
+  return <STPCalculator key={selectedCode} />
+}
+
+function STPCalculator() {
   const { funds, selectedCode, selectedName } = useFund()
 
   const [sourceCode, setSourceCode] = useState('')
-  const [startDate, setStartDate] = useState('2015-01-01')
-  const [endDate, setEndDate] = useState('2024-01-01')
-  const [initialInvestment, setInitialInvestment] = useState(1000000)
-  const [monthlyTransfer, setMonthlyTransfer] = useState(10000)
+  const { startDate, endDate, setStartDate, setEndDate, range, valid: validDates, error: dateError } = useNAVDates(selectedCode, sourceCode)
+  const [initialInvestment, setInitialInvestment] = useState(100000)
+  const [monthlyTransfer, setMonthlyTransfer] = useState(5000)
   const [result, setResult] = useState<STPResult | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const run = async () => {
-    if (!selectedCode || !sourceCode) return
+    if (!validDates || initialInvestment < 1000 || monthlyTransfer < 100) return
     if (sourceCode === selectedCode) {
       setError('Source and target funds must be different.')
       return
     }
+    setResult(null)
     setLoading(true)
     setError(null)
     try {
@@ -95,7 +101,8 @@ export default function STPPage() {
             </label>
             <select
               value={sourceCode}
-              onChange={(e) => setSourceCode(e.target.value)}
+              disabled={loading}
+              onChange={(e) => { setSourceCode(e.target.value); setResult(null); setError(null) }}
               className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-text outline-none focus:border-accent"
             >
               <option value="">Select source fund…</option>
@@ -141,7 +148,7 @@ export default function STPPage() {
             </label>
             <input
               type="date"
-              value={startDate}
+              min={range?.first_date} max={range?.last_date} value={startDate}
               onChange={(e) => setStartDate(e.target.value)}
               className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-text outline-none focus:border-accent"
             />
@@ -153,7 +160,7 @@ export default function STPPage() {
             </label>
             <input
               type="date"
-              value={endDate}
+              min={range?.first_date} max={range?.last_date} value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
               className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-text outline-none focus:border-accent"
             />
@@ -163,7 +170,7 @@ export default function STPPage() {
         <div className="mt-4">
           <button
             onClick={run}
-            disabled={!selectedCode || !sourceCode || loading}
+            disabled={!validDates || initialInvestment < 1000 || monthlyTransfer < 100 || loading}
             className="rounded-lg bg-accent px-5 py-2 text-sm font-semibold text-bg hover:bg-accent-hover disabled:opacity-50 transition-colors"
           >
             {loading ? 'Calculating…' : 'Run STP Analysis'}
@@ -174,6 +181,7 @@ export default function STPPage() {
         </div>
       </div>
 
+      {dateError && <p className="text-sm text-loss">{dateError}</p>}
       {error && (
         <div className="rounded-xl border border-loss/30 bg-loss/10 p-4 text-loss text-sm">
           {error}
@@ -323,7 +331,7 @@ export default function STPPage() {
                     fontSize: 11,
                     color: '#e2e8f0',
                   }}
-                  formatter={(v: number | undefined, _n?: unknown) => [v?.toFixed(3), '']}
+                  formatter={(v: number | undefined) => [v?.toFixed(3), '']}
                 />
                 <Legend wrapperStyle={{ fontSize: 11, color: '#6b7280' }} />
                 <Line
