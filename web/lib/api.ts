@@ -18,6 +18,16 @@ export interface NAVRange {
   last_date: string
 }
 
+export interface NAVReturnTable {
+  months: string[]
+  rows: { year: string; monthly_returns: (number | null)[]; year_return: number | null }[]
+}
+
+export interface NAVReturnTables {
+  calendar_year: NAVReturnTable
+  financial_year: NAVReturnTable
+}
+
 export interface CAGRPoint {
   date: string
   years: number
@@ -261,6 +271,7 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 export const apiFunds = () => get<FundItem[]>('/api/funds')
 export const apiNAV = (code: string) => get<NAVPoint[]>(`/api/nav/${code}`)
 export const apiNAVRange = (code: string) => get<NAVRange>(`/api/nav/${code}/range`)
+export const apiNAVReturns = (code: string) => get<NAVReturnTables>(`/api/nav/${code}/returns`)
 export const apiCAGR = (code: string) => get<CAGRPoint[]>(`/api/cagr/${code}`)
 export const apiCAGRStats = (code: string) => get<CAGRStatPoint[]>(`/api/cagr/${code}/stats`)
 export const apiCAGRDistributions = (code: string) => get<CAGRDistributionPoint[]>(`/api/cagr/${code}/distributions`)

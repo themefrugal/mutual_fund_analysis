@@ -26,6 +26,7 @@ from api.core.compare import (  # noqa: E402
 from api.core.common import validate_date_range  # noqa: E402
 from api.core.funds import get_scheme_codes as core_get_scheme_codes  # noqa: E402
 from api.core.nav import get_nav as core_get_nav  # noqa: E402
+from api.core.nav_returns import nav_return_tables  # noqa: E402
 from api.core.n_point import n_point_comparison  # noqa: E402
 from api.core.past_forward import (  # noqa: E402
     AnalysisConfig,
@@ -116,6 +117,38 @@ def records_to_df(records: list[dict]) -> pd.DataFrame:
     return df
 
 
+def nav_return_cell_style(value: float | None) -> str:
+    if pd.isna(value):
+        return "background-color: #e2e8f0"
+    if value > 0:
+        return "background-color: #bbf7d0; color: #14532d"
+    if value < 0:
+        return "background-color: #fecaca; color: #7f1d1d"
+    return ""
+
+
+def render_nav_returns(df_navs: pd.DataFrame) -> None:
+    section("Monthly NAV returns",
+            "Returns use the last published NAV of each completed month. "
+            "The Year column compounds the available months. Blank cells indicate unavailable returns.")
+    tables = nav_return_tables(df_navs)
+    calendar, financial = st.tabs(["Calendar year", "Financial year"])
+    for tab, table in ((calendar, tables["calendar_year"]), (financial, tables["financial_year"])):
+        with tab:
+            if not table["rows"]:
+                st.info("No completed months of NAV history are available.")
+                continue
+            columns = [*table["months"], "Year"]
+            values = [[*row["monthly_returns"], row["year_return"]] for row in table["rows"]]
+            frame = pd.DataFrame(values, columns=columns, dtype=float)
+            frame.insert(0, "Period", [row["year"] for row in table["rows"]])
+            styled = frame.style.map(nav_return_cell_style, subset=columns).set_properties(
+                subset=["Year"], **{"font-weight": "bold"},
+            )
+            config = {column: st.column_config.NumberColumn(format="%.2f%%") for column in columns}
+            st.dataframe(styled, width="stretch", hide_index=True, column_config=config)
+
+
 def render_nav(df_navs: pd.DataFrame) -> None:
     nav = df_navs["nav"]
     latest, high, return_card, count = st.columns(4)
@@ -126,6 +159,7 @@ def render_nav(df_navs: pd.DataFrame) -> None:
     section("Net asset value", "Daily NAV across the available history. Use the scale control to change the chart display.")
     nav_log_y = st.checkbox("Log Y-Axis", value=True, key="nav_log_y")
     plot_chart(px.line(df_navs, x="date", y="nav", log_y=nav_log_y), width="stretch")
+    render_nav_returns(df_navs)
     with st.expander("Explore NAV data"):
         data_table(df_navs, width="stretch", column_config={
             "date": st.column_config.DateColumn("Date", format="DD MMM YYYY"),

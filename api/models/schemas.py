@@ -108,6 +108,22 @@ class NAVRange(BaseModel):
     last_date: str
 
 
+class NAVReturnRow(BaseModel):
+    year: str
+    monthly_returns: list[float | None]
+    year_return: float | None
+
+
+class NAVReturnTable(BaseModel):
+    months: list[str]
+    rows: list[NAVReturnRow]
+
+
+class NAVReturnTables(BaseModel):
+    calendar_year: NAVReturnTable
+    financial_year: NAVReturnTable
+
+
 # ---------------------------------------------------------------------------
 # Response models — CAGR
 # ---------------------------------------------------------------------------

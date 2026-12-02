@@ -12,6 +12,7 @@ import {
 } from 'recharts'
 import { useFund } from '@/lib/FundContext'
 import { apiNAV, type NAVPoint } from '@/lib/api'
+import NAVReturns from './NAVReturns'
 
 function sample<T>(arr: T[], max: number): T[] {
   if (arr.length <= max) return arr
@@ -166,6 +167,8 @@ function NAVHistory() {
           </ResponsiveContainer>
         )}
       </div>
+
+      {nav.length > 0 && <NAVReturns code={selectedCode} />}
 
       {/* Table toggle */}
       {!loading && nav.length > 0 && (

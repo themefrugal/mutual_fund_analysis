@@ -19,6 +19,7 @@ from api.core.common import clean_float
 from api.core.compare import cached_compare_analysis
 from api.core.funds import get_scheme_codes
 from api.core.nav import get_nav
+from api.core.nav_returns import nav_return_tables
 from api.core.past_forward import (
     AnalysisConfig,
     build_observations,
@@ -40,6 +41,7 @@ from api.models.schemas import (
     FundItem,
     NAVPoint,
     NAVRange,
+    NAVReturnTables,
     PastForwardRequest,
     RollingXIRRPoint,
     SIPRequest,
@@ -135,6 +137,16 @@ def get_nav_range(scheme_code: str):
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"first_date": dates.min().date().isoformat(), "last_date": dates.max().date().isoformat()}
+
+
+@app.get("/api/nav/{scheme_code}/returns", response_model=NAVReturnTables, tags=["NAV"])
+def get_nav_returns(scheme_code: str):
+    code = _resolve_scheme_code(scheme_code)
+    try:
+        navs = get_nav(code)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return nav_return_tables(navs)
 
 
 @app.get("/api/cagr/{scheme_code}", response_model=list[CAGRPoint], tags=["CAGR"])
